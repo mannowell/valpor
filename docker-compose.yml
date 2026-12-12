@@ -3,18 +3,20 @@ services:
     image: node:20
     working_dir: /app/backend
     command: >
-      bash -lc "npm install --production &&
+      bash -lc "npm ci --omit=dev &&
                  node server.js"
     environment:
       - PORT=3000
       - NODE_ENV=production
     volumes:
+      # só os dados persistem; o código vem da imagem/checkout montado abaixo
       - ./backend:/app/backend
-    restart: always
+      - valpor-data:/app/backend/data
+    restart: unless-stopped
 
   web:
     image: nginx:alpine
-    restart: always
+    restart: unless-stopped
     ports:
       - 8081:80
     volumes:
@@ -22,3 +24,6 @@ services:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
       - app
+
+volumes:
+  valpor-data:

@@ -1,7 +1,7 @@
 {
-  "name": "pigfeed-manager-backend",
+  "name": "valpor-backend",
   "version": "1.0.0",
-  "description": "API para gestão inteligente de ração para suínos",
+  "description": "API de gestão de ração para suínos: consumo, previsão de reabastecimento e alertas de silos",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -24,7 +24,12 @@
     "supertest": "^6.3.3",
     "jest": "^29.6.0"
   },
-  "keywords": ["suínos", "ração", "gestão", "agronegócio"],
-  "author": "Seu Nome",
+  "keywords": [
+    "suínos",
+    "ração",
+    "gestão",
+    "agronegócio"
+  ],
+  "author": "Wellison Oliveira",
   "license": "MIT"
 }

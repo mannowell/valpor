@@ -6,19 +6,73 @@ const path = require('path');
 const nodemailer = require('nodemailer');
 const twilio = require('twilio');
 require('dotenv').config();
+const {
+  FASES_VALIDAS,
+  calcularConsumoDiario,
+  calcularDiasRestantes,
+  determinarNivelAlerta,
+  calcularQuantidadePedido,
+  simularDia
+} = require('./lib/racaoCalculos');
 
 const app = express();
 const PORT = process.env.PORT || 3000; // PORT configurável
 
 // Middleware
-app.use(cors());
-app.use(express.json());
+// CORS: origens permitidas via CORS_ORIGIN (lista separada por vírgulas).
+// Sem a variável, só origens locais de desenvolvimento — nunca aberto a tudo.
+const CORS_ORIGINS = (process.env.CORS_ORIGIN ||
+  'http://localhost:8081,http://localhost:5173,http://localhost:3000')
+  .split(',').map((o) => o.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || CORS_ORIGINS.includes(origin)) return callback(null, true);
+    return callback(new Error('Origem não permitida pelo CORS'));
+  }
+}));
+app.use(express.json({ limit: '100kb' }));
+
+// Autenticação simples por token para operações de escrita.
+// Se API_TOKEN estiver definido, POSTs exigem Authorization: Bearer <token>
+// (ou header x-api-token). /api/notify/test exige sempre token configurado,
+// para não poder ser abusado para spam/custos.
+function requireApiToken(req, res, next) {
+  const token = process.env.API_TOKEN;
+  if (!token) {
+    if (req.path === '/api/notify/test') {
+      return res.status(503).json({ success: false, error: 'Endpoint desativado: defina API_TOKEN para o ativar' });
+    }
+    return next();
+  }
+  const provided = (req.headers.authorization || '').replace(/^Bearer\s+/i, '') || req.headers['x-api-token'];
+  if (provided !== token) {
+    return res.status(401).json({ success: false, error: 'Token de API inválido ou ausente' });
+  }
+  return next();
+}
+app.use((req, res, next) => {
+  if (req.method === 'POST') return requireApiToken(req, res, next);
+  return next();
+});
+
+// Validação de quantidades: número finito e positivo (kg), mortes inteiras >= 0.
+function quantidadeValida(valor) {
+  const n = Number(valor);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function mortesValidas(valor) {
+  if (valor === undefined || valor === null) return 0;
+  const n = Number(valor);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
 
 // Configurações de notificação (padrões podem ser sobrescritos via .env)
+// Contactos de notificação: SOMENTE via variáveis de ambiente.
+// Sem defaults pessoais no código (repositório público).
 const ADMIN_CONTACTS = {
-  email: process.env.ADMIN_EMAIL || 'wellison.nascimento@hotmail.com',
-  phone_sms: process.env.ADMIN_PHONE_SMS || '+351965563654',
-  phone_whatsapp: process.env.ADMIN_WHATSAPP || '+5598987566701'
+  email: process.env.ADMIN_EMAIL || '',
+  phone_sms: process.env.ADMIN_PHONE_SMS || '',
+  phone_whatsapp: process.env.ADMIN_WHATSAPP || ''
 };
 
 // Transportador de email (criado somente se variáveis SMTP definidas)
@@ -41,7 +95,9 @@ if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN) {
   twilioClient = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
 }
 
-// ========== DADOS COMPLETOS - 7 SILOS ==========
+// ========== DADOS DE EXEMPLO (seed) — 7 silos / lotes ilustrativos ==========
+// Estes valores são um exemplo para arranque e testes, NÃO são dados reais
+// de operação. Substituir pelos dados da granja (data.json ou API).
 let silos = [
   { 
     id: 1, 
@@ -241,7 +297,7 @@ let lotes = [
 let historicoMudancas = [];
 
 // Persistência simples em arquivo JSON (salva silos, lotes e histórico)
-const DATA_FILE = path.join(__dirname, 'data', 'data.json');
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data', 'data.json');
 
 function saveData() {
   try {
@@ -322,52 +378,17 @@ function ensureAnexoLotes() {
 ensureAnexoLotes();
 
 
-// ========== CONSTANTES DE CÁLCULO ==========
-const CONSTANTES = {
-  CONSUMO_POR_FASE: {
-    inicial: 1.0,
-    crescimento1: 1.5,
-    crescimento2: 1.8,
-    finalizacao: 2.0
-  },
-  MORTALIDADE_POR_FASE: {
-    inicial: 0.003,
-    crescimento1: 0.002,
-    crescimento2: 0.001,
-    finalizacao: 0.0005
-  }
-};
-
-// ========== FUNÇÕES DE CÁLCULO ==========
-function calcularConsumoDiario(lote, temperatura = null) {
-  const consumoBase = CONSTANTES.CONSUMO_POR_FASE[lote.fase_crescimento];
-  const temp = temperatura || lote.temperatura || 25;
-  const fatorTemp = temp > 25 ? 1.1 : temp < 15 ? 0.9 : 1.0;
-  return lote.quantidade_atual * consumoBase * fatorTemp;
-}
-
-function calcularDiasRestantes(silo, consumoDiario) {
-  if (consumoDiario <= 0) return 999;
-  return Math.floor(silo.racao_atual_kg / consumoDiario);
-}
-
-function determinarNivelAlerta(dias) {
-  if (dias <= 1) return { nivel: 'CRITICO', cor: '#e74c3c', prioridade: 1 };
-  if (dias <= 2) return { nivel: 'URGENTE', cor: '#e67e22', prioridade: 2 };
-  if (dias <= 3) return { nivel: 'ALERTA', cor: '#f1c40f', prioridade: 3 };
-  if (dias <= 5) return { nivel: 'ATENCAO', cor: '#2ecc71', prioridade: 4 };
-  return { nivel: 'NORMAL', cor: '#3498db', prioridade: 5 };
-}
+// Cálculos (consumo, mortalidade, alertas, pedido): ver lib/racaoCalculos.js
 
 // Envio de notificações (email / sms / whatsapp) — não envia sem configuração de provedor
 async function sendEmail(to, subject, text) {
   if (!emailTransporter) {
-    console.log('📧 SMTP não configurado - pulando envio de email para', to);
+    console.log('📧 SMTP não configurado - envio de email ignorado');
     return false;
   }
   try {
     await emailTransporter.sendMail({ from: process.env.SMTP_FROM || process.env.SMTP_USER, to, subject, text });
-    console.log('📧 Email enviado para', to);
+    console.log('📧 Email enviado');
     return true;
   } catch (err) {
     console.error('❌ Falha ao enviar email:', err);
@@ -377,12 +398,12 @@ async function sendEmail(to, subject, text) {
 
 async function sendSMS(to, body) {
   if (!twilioClient) {
-    console.log('📲 Twilio não configurado - pulando SMS para', to);
+    console.log('📲 Twilio não configurado - SMS ignorado');
     return false;
   }
   try {
     await twilioClient.messages.create({ body, from: process.env.TWILIO_FROM_SMS, to });
-    console.log('📲 SMS enviado para', to);
+    console.log('📲 SMS enviado');
     return true;
   } catch (err) {
     console.error('❌ Falha ao enviar SMS:', err);
@@ -392,13 +413,13 @@ async function sendSMS(to, body) {
 
 async function sendWhatsApp(to, body) {
   if (!twilioClient) {
-    console.log('🟢 Twilio não configurado - pulando WhatsApp para', to);
+    console.log('🟢 Twilio não configurado - WhatsApp ignorado');
     return false;
   }
   try {
     // to e from devem ter formato: whatsapp:+551199999999
     await twilioClient.messages.create({ body, from: process.env.TWILIO_FROM_WHATSAPP, to: `whatsapp:${to}` });
-    console.log('🟢 WhatsApp enviado para', to);
+    console.log('🟢 WhatsApp enviado');
     return true;
   } catch (err) {
     console.error('❌ Falha ao enviar WhatsApp:', err);
@@ -418,21 +439,6 @@ async function notifyAlert(silo, message) {
   if (ADMIN_CONTACTS.phone_whatsapp) await sendWhatsApp(ADMIN_CONTACTS.phone_whatsapp, message);
 }
 
-
-function calcularQuantidadePedido(silo, consumoDiario) {
-  const capacidadeKg = silo.capacidade_ton * 1000;
-  const espacoDisponivel = capacidadeKg - silo.racao_atual_kg;
-  const necessidade = consumoDiario * 2; // 2 dias de antecedência
-  
-  const pedidoKg = Math.min(espacoDisponivel, necessidade);
-  const sacas = Math.ceil(pedidoKg / 50);
-  
-  return {
-    quantidade_kg: sacas * 50,
-    quantidade_sacas: sacas,
-    espaco_apos_pedido: silo.racao_atual_kg + (sacas * 50)
-  };
-}
 
 // ========== ROTAS DA API ==========
 
@@ -460,7 +466,7 @@ app.get('/api/dashboard', (req, res) => {
       const lotesSilo = lotes.filter(l => l.silo_id === silo.id);
       const consumoDiario = lotesSilo.reduce((total, lote) => 
         total + calcularConsumoDiario(lote), 0);
-      const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
+      const diasRestantes = calcularDiasRestantes(silo.racao_atual_kg, consumoDiario);
       const nivelAlerta = determinarNivelAlerta(diasRestantes);
       const pedidoRecomendado = calcularQuantidadePedido(silo, consumoDiario);
 
@@ -511,12 +517,12 @@ app.get('/api/dashboard', (req, res) => {
           animais_total: total_animais,
           racao_total_kg: silos.reduce((sum, s) => sum + s.racao_atual_kg, 0),
           consumo_total_diario: dashboard.reduce((sum, s) => sum + s.consumo_diario_kg, 0),
-          alertas_ativos: dashboard.filter(s => s.dias_restantes <= 3).length,
+          alertas_ativos: dashboard.filter(s => s.dias_restantes !== null && s.dias_restantes <= 3).length,
           capacidade_total_ton: silos.reduce((sum, s) => sum + s.capacidade_ton, 0),
           animais_por_silo: dashboard.map(s => ({ silo_id: s.id, numero: s.numero, animais: s.animais_atrelados, percentual: s.percentual_animais }))
         },
             // Alertas formatados com os campos esperados pelo frontend
-        alertas: dashboard.filter(s => s.dias_restantes <= 5).map(s => ({
+        alertas: dashboard.filter(s => s.dias_restantes !== null && s.dias_restantes <= 5).map(s => ({
           id: s.id,
           silo_id: s.id,
           numero: s.numero,
@@ -531,7 +537,6 @@ app.get('/api/dashboard', (req, res) => {
     console.error('❌ Erro no dashboard:', error);
     res.status(500).json({ 
       error: 'Erro interno no servidor',
-      detalhes: error.message 
     });
   }
 });
@@ -550,22 +555,25 @@ app.post('/api/notify/test', async (req, res) => {
 
     if (channel === 'email') {
       const destino = to || ADMIN_CONTACTS.email;
+      if (!destino) return res.status(400).json({ success: false, error: 'Sem destino: defina ADMIN_EMAIL ou indique "to"' });
       result = await sendEmail(destino, 'Teste de Notificação - PigFeed Manager', payload);
-      info = `email -> ${destino}`;
+      info = 'email';
     } else if (channel === 'sms') {
       const destino = to || ADMIN_CONTACTS.phone_sms;
+      if (!destino) return res.status(400).json({ success: false, error: 'Sem destino: defina ADMIN_PHONE_SMS ou indique "to"' });
       result = await sendSMS(destino, payload);
-      info = `sms -> ${destino}`;
+      info = 'sms';
     } else if (channel === 'whatsapp') {
       const destino = to || ADMIN_CONTACTS.phone_whatsapp;
+      if (!destino) return res.status(400).json({ success: false, error: 'Sem destino: defina ADMIN_WHATSAPP ou indique "to"' });
       result = await sendWhatsApp(destino, payload);
-      info = `whatsapp -> ${destino}`;
+      info = 'whatsapp';
     }
 
     res.json({ success: result, channel, info, message: result ? 'Enviado' : 'Falha (ver logs / configs)' });
   } catch (error) {
     console.error('❌ Erro em /api/notify/test:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({ success: false, error: 'Erro interno ao enviar notificação' });
   }
 });
 
@@ -587,7 +595,15 @@ app.get('/api/silos/animais', (req, res) => {
 // 3. Registrar consumo
 app.post('/api/consumo', (req, res) => {
   try {
-    const { silo_id, quantidade_kg, mortes, temperatura } = req.body;
+    const { silo_id, temperatura } = req.body;
+    const quantidade_kg = quantidadeValida(req.body.quantidade_kg);
+    const mortes = mortesValidas(req.body.mortes);
+    if (!Number.isInteger(silo_id) || quantidade_kg === null || mortes === null) {
+      return res.status(400).json({ error: 'Dados inválidos: silo_id inteiro, quantidade_kg > 0 e mortes inteiras >= 0 são obrigatórios' });
+    }
+    if (temperatura !== undefined && (!Number.isFinite(Number(temperatura)) || Number(temperatura) < -20 || Number(temperatura) > 60)) {
+      return res.status(400).json({ error: 'Temperatura inválida (esperado entre -20 e 60 °C)' });
+    }
     
     console.log(`📉 Registrando consumo: Silo ${silo_id}, ${quantidade_kg}kg`);
     
@@ -653,7 +669,7 @@ app.post('/api/consumo', (req, res) => {
     const lotesSilo = lotes.filter(l => l.silo_id === silo_id);
     const consumoDiario = lotesSilo.reduce((total, lote) => 
       total + calcularConsumoDiario(lote, temperatura), 0);
-    const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
+    const diasRestantes = calcularDiasRestantes(silo.racao_atual_kg, consumoDiario);
     const nivelAlerta = determinarNivelAlerta(diasRestantes);
 
     // Notificar se necessário
@@ -683,7 +699,6 @@ app.post('/api/consumo', (req, res) => {
     console.error('❌ Erro no consumo:', error);
     res.status(500).json({ 
       error: 'Erro ao processar consumo',
-      detalhes: error.message 
     });
   }
 });
@@ -691,7 +706,11 @@ app.post('/api/consumo', (req, res) => {
 // 4. Registrar recarga - VERSÃO MELHORADA
 app.post('/api/recarga', (req, res) => {
   try {
-    const { silo_id, quantidade_kg, tipo_racao } = req.body;
+    const { silo_id, tipo_racao } = req.body;
+    const quantidade_kg = quantidadeValida(req.body.quantidade_kg);
+    if (!Number.isInteger(silo_id) || quantidade_kg === null) {
+      return res.status(400).json({ error: 'Dados inválidos: silo_id inteiro e quantidade_kg > 0 são obrigatórios' });
+    }
     
     console.log(`📦 Recebendo recarga: Silo ${silo_id}, ${quantidade_kg}kg, Tipo: ${tipo_racao || 'mantém'}`);
     
@@ -725,7 +744,7 @@ app.post('/api/recarga', (req, res) => {
     }
 
     // Validar tipo de ração
-    const tiposValidos = ['inicial', 'crescimento1', 'crescimento2', 'finalizacao'];
+    const tiposValidos = FASES_VALIDAS;
     if (tipo_racao && !tiposValidos.includes(tipo_racao)) {
       return res.status(400).json({
         error: 'Tipo de ração inválido',
@@ -779,12 +798,12 @@ app.post('/api/recarga', (req, res) => {
     // Recalcular valores antes e depois para determinar se o alerta mudou
     const lotesSiloAntes = lotes.filter(l => l.silo_id === silo_id);
     const consumoAntes = lotesSiloAntes.reduce((total, lote) => total + calcularConsumoDiario(lote), 0);
-    const diasAntes = calcularDiasRestantes(Object.assign({}, silo, { racao_atual_kg: racaoAnterior }), consumoAntes);
+    const diasAntes = calcularDiasRestantes(racaoAnterior, consumoAntes);
     const nivelAntes = determinarNivelAlerta(diasAntes).nivel;
 
     const lotesSilo = lotes.filter(l => l.silo_id === silo_id);
     const consumoDiario = lotesSilo.reduce((total, lote) => total + calcularConsumoDiario(lote), 0);
-    const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
+    const diasRestantes = calcularDiasRestantes(silo.racao_atual_kg, consumoDiario);
     const nivelAlerta = determinarNivelAlerta(diasRestantes);
     const pedidoRecomendado = calcularQuantidadePedido(silo, consumoDiario);
 
@@ -827,21 +846,15 @@ app.post('/api/recarga', (req, res) => {
         lotes_atualizados: lotesAtualizados
       },
       alerta: {
-        nivel_anterior: determinarNivelAlerta(calcularDiasRestantes(
-          {...silo, racao_atual_kg: racaoAnterior}, 
-          consumoDiario
-        )).nivel,
+        nivel_anterior: determinarNivelAlerta(calcularDiasRestantes(racaoAnterior, consumoDiario)).nivel,
         nivel_atual: nivelAlerta.nivel,
-        melhorou: diasRestantes > calcularDiasRestantes(
-          {...silo, racao_atual_kg: racaoAnterior}, 
-          consumoDiario
-        )
+        melhorou: diasRestantes !== null && diasRestantes > (calcularDiasRestantes(racaoAnterior, consumoDiario) ?? -1)
       },
       recomendacao: {
-        proxima_recarga_estimada: diasRestantes > 0 ? `Em ${Math.max(0, diasRestantes - 2)} dias` : 'URGENTE',
+        proxima_recarga_estimada: diasRestantes === null ? 'Sem previsão (sem consumo)' : diasRestantes > 0 ? `Em ${Math.max(0, diasRestantes - 2)} dias` : 'URGENTE',
         quantidade_sugerida: pedidoRecomendado.quantidade_kg,
         sacas_sugeridas: pedidoRecomendado.quantidade_sacas,
-        alerta_proxima_recarga: diasRestantes <= 5 ? `⚠️ Fique atento!` : '✅ Estável'
+        alerta_proxima_recarga: diasRestantes !== null && diasRestantes <= 5 ? '⚠️ Fique atento!' : '✅ Estável'
       },
       timestamp: new Date().toISOString()
     });
@@ -850,102 +863,53 @@ app.post('/api/recarga', (req, res) => {
     console.error('❌ Erro na recarga:', error);
     res.status(500).json({ 
       error: 'Erro interno ao processar recarga',
-      detalhes: error.message,
       sugestao: 'Verifique os dados e tente novamente'
     });
   }
 });
 
-// 5. Simular passagem de 1 dia
+// 5. Simular passagem de 1 dia — SIMULAÇÃO PURA: não altera dados,
+// não grava em disco e não envia notificações.
 app.post('/api/simular-dia', (req, res) => {
   try {
-    const resultados = [];
-    let consumoTotal = 0;
-    let mortesTotal = 0;
-    
-    console.log('📅 Simulando passagem de 1 dia...');
-    
-    silos.forEach(silo => {
-      const lotesSilo = lotes.filter(l => l.silo_id === silo.id);
-      
-      lotesSilo.forEach(lote => {
-        // Mortes do dia
-        const taxaMortalidade = CONSTANTES.MORTALIDADE_POR_FASE[lote.fase_crescimento];
-        const mortesDia = Math.floor(lote.quantidade_atual * taxaMortalidade);
-        mortesTotal += mortesDia;
-        
-        if (mortesDia > 0) {
-          lote.quantidade_atual -= mortesDia;
-          lote.mortalidade_acumulada += mortesDia;
-        }
-        
-        // Consumo do dia
-        const consumoDiario = calcularConsumoDiario(lote);
-        consumoTotal += consumoDiario;
-        
-        // Aplicar consumo ao silo
-        silo.racao_atual_kg -= consumoDiario;
-        if (silo.racao_atual_kg < 0) silo.racao_atual_kg = 0;
-        
-        resultados.push({
-          lote: lote.id,
-          silo: silo.id,
-          mortes_dia: mortesDia,
-          consumo_dia: Math.round(consumoDiario),
-          animais_restantes: lote.quantidade_atual,
-          racao_restante: Math.round(silo.racao_atual_kg),
-          fase: lote.fase_crescimento
-        });
-      });
-    });
+    const simulacao = simularDia(silos, lotes);
+    if (!simulacao) {
+      return res.status(400).json({ error: 'Dados de silos/lotes inválidos para simulação' });
+    }
 
-    // Registrar simulação no histórico
-    historicoMudancas.push({
-      id: uuidv4(),
-      tipo: 'simulacao_dia',
-      consumo_total: Math.round(consumoTotal),
-      mortes_total: mortesTotal,
-      silos_afetados: resultados.length,
-      timestamp: new Date().toISOString()
-    });
-
-    // Verificar alertas após simulação
     const alertas = silos.map(silo => {
       const lotesSilo = lotes.filter(l => l.silo_id === silo.id);
-      const consumoDiario = lotesSilo.reduce((total, lote) => 
+      const consumoDiario = lotesSilo.reduce((total, lote) =>
         total + calcularConsumoDiario(lote), 0);
-      const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
-      
+      const racaoApos = Math.max(0, silo.racao_atual_kg - consumoDiario);
+      const diasRestantes = calcularDiasRestantes(racaoApos, consumoDiario);
+
       return {
         silo_id: silo.id,
         numero: silo.numero,
         dias_restantes: diasRestantes,
         nivel_alerta: determinarNivelAlerta(diasRestantes).nivel,
-        precisa_atencao: diasRestantes <= 3
+        precisa_atencao: diasRestantes !== null && diasRestantes <= 3
       };
     }).filter(a => a.precisa_atencao);
 
-    // Salvar estado após simulação
-    saveData();
-
-    // Notificar alertas gerados
-    alertas.forEach(a => notifyAlert({ numero: a.numero, id: a.silo_id }, `Silo ${a.numero} precisa de atenção: ${a.dias_restantes} dias restantes (${a.nivel_alerta})`));
-
     res.json({
       success: true,
-      message: '✅ Dia simulado com sucesso!',
+      simulacao: true,
+      aplicado: false,
+      message: 'Simulação de 1 dia calculada (nenhum dado foi alterado)',
       resumo: {
-        total_consumo: Math.round(consumoTotal),
-        total_mortes: mortesTotal,
-        simulacoes: resultados.length,
+        total_consumo: simulacao.consumo_total,
+        total_mortes: simulacao.mortes_total,
+        simulacoes: simulacao.resultados.length,
         alertas_gerados: alertas.length,
         data_simulacao: new Date().toISOString().split('T')[0]
       },
-      resultados: resultados,
+      resultados: simulacao.resultados,
       alertas: alertas,
-      recomendacao: alertas.length > 0 ? 
-        `⚠️ ${alertas.length} silos necessitam de atenção` : 
-        '✅ Todos os silos estão estáveis'
+      recomendacao: alertas.length > 0 ?
+        `${alertas.length} silos necessitariam de atenção` :
+        'Todos os silos estáveis na simulação'
     });
   } catch (error) {
     console.error('❌ Erro na simulação:', error);
@@ -980,7 +944,7 @@ app.get('/api/silos/:id', (req, res) => {
   
   const lotesSilo = lotes.filter(l => l.silo_id === siloId);
   const consumoDiario = lotesSilo.reduce((total, lote) => total + calcularConsumoDiario(lote), 0);
-  const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
+  const diasRestantes = calcularDiasRestantes(silo.racao_atual_kg, consumoDiario);
   const nivelAlerta = determinarNivelAlerta(diasRestantes);
   
   res.json({
@@ -1036,7 +1000,7 @@ app.post('/api/recalcular-alertas', (req, res) => {
       const lotesSilo = lotes.filter(l => l.silo_id === silo.id);
       const consumoDiario = lotesSilo.reduce((total, lote) => 
         total + calcularConsumoDiario(lote), 0);
-      const diasRestantes = calcularDiasRestantes(silo, consumoDiario);
+      const diasRestantes = calcularDiasRestantes(silo.racao_atual_kg, consumoDiario);
       const nivelAlerta = determinarNivelAlerta(diasRestantes);
       
       return {
@@ -1048,7 +1012,7 @@ app.post('/api/recalcular-alertas', (req, res) => {
         nivel_alerta: nivelAlerta.nivel,
         cor_alerta: nivelAlerta.cor,
         prioridade: nivelAlerta.prioridade,
-        precisa_atencao: diasRestantes <= 3
+        precisa_atencao: diasRestantes !== null && diasRestantes <= 3
       };
     });
     
@@ -1084,7 +1048,7 @@ app.get('/api/status', (req, res) => {
     return {
       silo_id: siloId,
       consumo_diario: Math.round(consumo),
-      dias_restantes: calcularDiasRestantes(silo, consumo)
+      dias_restantes: calcularDiasRestantes(silo ? silo.racao_atual_kg : 0, consumo)
     };
   });
   
@@ -1103,7 +1067,7 @@ app.get('/api/status', (req, res) => {
       racao_total_kg: silos.reduce((sum, s) => sum + s.racao_atual_kg, 0),
       capacidade_total_ton: silos.reduce((sum, s) => sum + s.capacidade_ton, 0),
       consumo_total_diario: consumoPorSilo.reduce((sum, s) => sum + s.consumo_diario, 0),
-      alertas_ativos: consumoPorSilo.filter(s => s.dias_restantes <= 3).length
+      alertas_ativos: consumoPorSilo.filter(s => s.dias_restantes !== null && s.dias_restantes <= 3).length
     },
     consumo_por_silo: consumoPorSilo,
     historico_tamanho: historicoMudancas.length

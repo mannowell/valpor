@@ -1,138 +1,86 @@
-# 🐷 Valpor — PigFeed Manager: Sistema Inteligente de Gestão de Ração
+# 🐷 Valpor — API de gestão de ração para suínos
 
 ![Node.js](https://img.shields.io/badge/Node.js-LTS-339933?logo=node.js&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-4.x-000000?logo=express&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Status](https://img.shields.io/badge/Status-Em%20produção-brightgreen)
 
-**Valpor** é um sistema real implementado para uma granja de suínos com **7 silos** e **7.000+ animais**. Calcula consumo de ração, prevê necessidade de reabastecimento e envia alertas automáticos via WhatsApp e Email.
+API que calcula o consumo diário de ração por lote, prevê quantos dias a
+ração de cada silo dura, recomenda quantidades de pedido e gera alertas por
+nível de urgência. Os cálculos foram desenhados a partir de experiência real
+de maneio em engorda suína e validados em contexto de granja; os valores de
+consumo/mortalidade por fase são **estimativas ajustáveis**
+(`backend/lib/racaoCalculos.js`), não medições.
 
-## 🛠️ Tecnologia
+> **Estado e fusão:** os cálculos do Valpor foram fundidos no monorepo
+> **suinos** (módulo de ração no backend + previsão no painel web de silos).
+> Este repositório fica como a API autónoma de referência. Não há dashboard
+> web aqui — a página em `frontend/` é apenas uma página de estado da API.
 
-| Camada          | Tecnologia                                        |
-|-----------------|---------------------------------------------------|
-| **Backend**     | Node.js, Express, Cálculos Inteligentes           |
-| **Frontend**    | Dashboard HTML/JS em tempo real                   |
-| **Integrações**| Webhooks, WhatsApp API, Email (Nodemailer)        |
-| **Infraestrutura**| Docker Compose, Nginx, Script de inicialização  |
-| **Matemática**  | Algoritmos de previsão baseados em dados reais    |
+## Funcionalidades
 
-## 🚀 Funcionalidades
+- **Consumo diário** por fase de crescimento, com ajuste climático por temperatura.
+- **Previsão de reabastecimento**: dias restantes por silo e pedido recomendado em sacas de 50 kg.
+- **Alertas multi-nível** (NORMAL → CRÍTICO) e notificações opcionais por email/SMS/WhatsApp.
+- **Simulação de 1 dia** sem alterar dados (`POST /api/simular-dia` é pura).
+- **Módulo de cálculo puro e testável** em `backend/lib/racaoCalculos.js`.
 
-- **Cálculo de Consumo** — Calcula consumo diário considerando fase de crescimento dos animais.
-- **Previsão de Mortalidade** — Ajusta cálculos com base em previsão de mortes diárias por idade.
-- **Alertas Multi-Nível** — Notificações automáticas via WhatsApp e Email com antecedência.
-- **Dashboard em Tempo Real** — Interface web para monitoramento de todos os silos.
-- **Pedido Inteligente** — Cálculo de quantidade ideal de pedido para evitar falta ou excesso.
-- **Fator Climático** — Ajuste de consumo por temperatura ambiente.
-
-## 📋 Pré-requisitos
-
-- Node.js 18+ (para execução local)
-- Docker & Docker Compose (recomendado)
-- npm ou yarn
-- Git
-
-## 📦 Instalação e Configuração
-
-### Com Docker (recomendado)
-
-1. **Clone o repositório:**
-   ```bash
-   git clone https://github.com/mannowell/valpor.git
-   cd valpor
-   ```
-
-2. **Configure as variáveis de ambiente:**
-   ```bash
-   cp .env.example .env
-   # Edite .env com suas credenciais (WhatsApp API, Email, etc.)
-   ```
-
-3. **Inicie com Docker Compose:**
-   ```bash
-   docker compose up -d
-   ```
-
-4. **Acesse:**
-   - Backend: `http://localhost:3000`
-   - Frontend: `http://localhost:80`
+## Como correr
 
 ### Sem Docker
 
-1. **Clone e instale o backend:**
-   ```bash
-   git clone https://github.com/mannowell/valpor.git
-   cd valpor/backend
-   npm install
-   npm start
-   ```
-
-2. **Frontend:**
-   Abra `frontend/index.html` no navegador ou sirva com um servidor estático.
-
-## 📁 Estrutura do Projeto
-
-```
-valpor/
-├── backend/                      # API Node.js/Express
-│   ├── data/
-│   │   └── data.json             # Dados dos silos e animais
-│   ├── scripts/
-│   │   └── initSilos.js          # Script de inicialização dos silos
-│   ├── tests/
-│   │   ├── unit/
-│   │   │   ├── animais.test.js   # Testes unitários do cálculo de animais
-│   │   │   └── notify.test.js    # Testes unitários do sistema de notificação
-│   ├── server.js                 # Entrada da API Express
-│   ├── package.json              # Dependências do backend
-│   └── .gitignore
-├── frontend/                     # Dashboard web
-│   ├── index.html                # Dashboard HTML
-│   ├── package.json              # Dependências do frontend
-│   └── package-lock.json
-├── nginx.conf                    # Configuração do Nginx (proxy reverso)
-├── docker-compose.yml            # Orquestração Docker
-├── .github/
-│   └── workflows/
-│       └── ci.yml                # Pipeline CI (GitHub Actions)
-├── .gitignore
-└── README.md
+```bash
+cd backend
+npm ci
+cp ../.env.example .env   # preencher o que for necessário
+npm start                  # API em http://localhost:3000
+npm test                   # testes (Jest)
 ```
 
-## 🧮 Algoritmos Implementados
+### Com Docker Compose
 
-1. **Consumo Diário** — Cálculo por fase de crescimento (creche, crescimento, terminação).
-2. **Mortalidade** — Previsão baseada na idade média do lote.
-3. **Pedido Ótimo** — Quantidade ideal considerando capacidade dos silos e tempo de entrega.
-4. **Alertas** — Sistema multi-nível (atenção, urgente, crítico).
-5. **Fator Climático** — Ajuste de consumo conforme temperatura ambiente.
+```bash
+cp .env.example .env
+docker compose up -d
+# API:    http://localhost:3000
+# Estado: http://localhost:8081
+```
 
-## 📈 Resultados Obtidos
+## Dados
 
-| Métrica                  | Resultado     |
-|--------------------------|---------------|
-| Redução em faltas de ração| **95%**      |
-| Otimização do uso dos silos| **30%**      |
-| Antecedência dos alertas | **2-3 dias** |
-| Dashboard                | Tempo real    |
+Os silos/lotes incluídos são **dados de exemplo** (seed ilustrativo), não
+dados reais de operação. O estado é guardado em `backend/data/data.json`
+(fora do Git); `backend/data/data.example.json` mostra o formato. Sem
+`data.json`, a API arranca com o seed de exemplo assinalado no código.
 
-## 🤝 Contribuindo
+## Notificações e segurança
 
-Contribuições são bem-vindas! Siga os passos abaixo:
+- Email (SMTP/Nodemailer) e SMS/WhatsApp (Twilio) só enviam se as variáveis
+  de ambiente estiverem definidas; sem configuração, os alertas são apenas
+  registados em log (degradação honesta, sem fingir envio).
+- Contactos de notificação vêm **só** de variáveis de ambiente
+  (`ADMIN_EMAIL`, `ADMIN_PHONE_SMS`, `ADMIN_WHATSAPP`) — sem defaults no código.
+- `API_TOKEN`: se definido, os POST exigem `Authorization: Bearer <token>`.
+  `POST /api/notify/test` fica desativado (503) sem token configurado.
+- CORS restrito às origens de `CORS_ORIGIN` (por omissão, origens locais).
 
-1. Faça um **fork** do projeto.
-2. Crie uma **branch** para sua feature: `git checkout -b feature/minha-feature`
-3. **Commit** suas alterações: `git commit -m 'feat: adiciona nova feature'`
-4. **Push** para a branch: `git push origin feature/minha-feature`
-5. Abra um **Pull Request**.
+## Endpoints principais
 
-## 👨‍💻 Autor
+| Método | Rota | Descrição |
+|---|---|---|
+| GET | `/api/dashboard` | Silos com consumo, dias restantes, alertas e pedido recomendado |
+| GET | `/api/silos/:id` | Detalhe de um silo e dos seus lotes |
+| GET | `/api/lotes` | Lotes com consumo estimado |
+| POST | `/api/consumo` | Registar consumo (kg) e mortes |
+| POST | `/api/recarga` | Registar recarga de um silo |
+| POST | `/api/simular-dia` | Simular 1 dia **sem alterar dados** |
+| POST | `/api/recalcular-alertas` | Recalcular níveis de alerta |
+| POST | `/api/notify/test` | Testar notificação (exige `API_TOKEN`) |
 
-**Wellison Oliveira (mannowell)**
-GitHub: [mannowell](https://github.com/mannowell)
+## Autor
 
-## 📄 Licença
+**Wellison Oliveira (mannowell)** — GitHub: [mannowell](https://github.com/mannowell)
 
-Este projeto está sob a licença [MIT](LICENSE).
+## Licença
+
+[MIT](LICENSE)

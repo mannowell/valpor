@@ -1,15 +1,41 @@
-<!-- index.html (patched) -->
 <!doctype html>
-<html>
+<html lang="pt">
 <head>
   <meta charset="utf-8">
-  <title>Valpor</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Valpor — API de gestão de ração</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 2rem auto; max-width: 42rem; padding: 0 1rem; line-height: 1.5; }
+    code { background: #f0f0f0; padding: 0.1rem 0.3rem; border-radius: 0.25rem; }
+    pre { background: #f0f0f0; padding: 1rem; overflow-x: auto; border-radius: 0.5rem; }
+  </style>
 </head>
 <body>
-<script>
-    // Use relative API path so Nginx can proxy /api → backend
-    const API_URL = '/api';
-    // rest of the original file remains unchanged — this file was truncated for brevity
-</script>
+  <h1>🐷 Valpor — API de gestão de ração</h1>
+  <p>
+    Este repositório contém a <strong>API</strong> de cálculo de consumo,
+    previsão de reabastecimento e alertas de silos. Não há dashboard web
+    neste repositório: o painel de silos vive no monorepo
+    <strong>suinos</strong> (<code>apps/web</code>), para onde os cálculos
+    do Valpor foram fundidos.
+  </p>
+  <p>Estado da API (via <code>/api/dashboard</code>):</p>
+  <pre id="estado">A consultar…</pre>
+  <script>
+    fetch('/api/dashboard')
+      .then((r) => r.json())
+      .then((dados) => {
+        const t = dados && dados.data && dados.data.totais;
+        document.getElementById('estado').textContent = t
+          ? `Silos: ${t.silos_total} · Lotes: ${t.lotes_total} · Animais: ${t.animais_total}\n` +
+            `Ração total: ${t.racao_total_kg} kg · Consumo estimado: ${t.consumo_total_diario} kg/dia\n` +
+            `Alertas ativos (≤3 dias): ${t.alertas_ativos}`
+          : 'Resposta inesperada da API.';
+      })
+      .catch(() => {
+        document.getElementById('estado').textContent =
+          'API indisponível neste endereço. Arranque o backend (npm start em backend/) e tente de novo.';
+      });
+  </script>
 </body>
 </html>
